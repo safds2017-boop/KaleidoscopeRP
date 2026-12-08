@@ -96,6 +96,13 @@ h2{font-size:18px;margin:0}
 .secret{border:1px solid #3a2f4a;border-radius:10px;background:#1a1722;margin-bottom:8px;padding:8px 10px}
 .secret summary{cursor:pointer;display:flex;justify-content:space-between;gap:8px;font-size:13px;font-weight:600;list-style:none}
 .secret summary::-webkit-details-marker{display:none}
+.secret-choice{border:1px solid #4a3a24;background:#1c1611;border-radius:12px;padding:12px 14px;margin-bottom:10px}
+.secret-choice-title{font-size:12px;font-weight:600;color:#e8c07d;text-transform:uppercase;letter-spacing:.06em}
+.secret-choice-note{margin:6px 0 10px;font-size:12px;color:var(--mut)}
+.secret-choice-row{display:flex;flex-wrap:wrap;gap:8px}
+.secret-pick{font:inherit;font-size:13px;color:var(--txt);background:#20293a;border:1px solid var(--line);border-radius:8px;padding:7px 12px;cursor:pointer}
+.secret-pick:hover{border-color:#3b475c}
+.secret-pick.on{border-color:#e8c07d;color:#e8c07d;box-shadow:0 0 0 1px #e8c07d inset}
 .secret-body{font-size:12px;color:#c3cddb;margin-top:8px}
 .secret-body p{margin:0 0 6px}
 .secret-body p:last-child{margin-bottom:0}
@@ -206,7 +213,7 @@ body.locked{overflow:hidden}
 <div class="toast" id="toast"></div>
 <div id="fx-tip" class="fx-tip" hidden></div>
 
-<script src="data.js?v=7"></script>
+<script src="data.js?v=9"></script>
 <script>
 const $ = s => document.querySelector(s);
 const byName = (list, name) => list.find(x => x.name === name);
@@ -215,7 +222,7 @@ SPELLS.forEach(s => KIND[s.name] = 'spell');
 MISC.forEach(m => KIND[m.name] = 'misc');
 const SCHOOLS = [...new Set(SPELLS.map(s => s.school))];
 
-const EMPTY = { size: null, nature: null, stage: 5, passives: [], actives: [], minors: [null, null] };
+const EMPTY = { size: null, nature: null, stage: 5, passives: [], actives: [], minors: [null, null], secretPick: null };
 let state = JSON.parse(JSON.stringify(EMPTY));
 
 const TRANSLIT = {
@@ -255,6 +262,7 @@ function encodeState() {
   if (state.actives.length) parts.push('actives=' + state.actives.map(a => slugOf.get(a)).join(','));
   const minors = state.minors.map(v => v || '_').join(',');
   if (/[a-z]/.test(minors)) parts.push('minors=' + minors);
+  if (state.secretPick) parts.push('secret=' + slugify(state.secretPick));
   return '#' + parts.join('&');
 }
 
@@ -288,6 +296,11 @@ function decodeState(hash) {
     next.minors = minors.split(',').map(s => (s === 'item' || MINORS.some(m => m.id === s)) ? s : null).slice(0, 2);
     found = true;
   }
+  const secret = q.get('secret');
+  if (secret) {
+    const hit = typeof SECRETS === 'undefined' ? null : SECRETS.find(s => slugify(s.name) === secret);
+    if (hit) { next.secretPick = hit.name; found = true; }
+  }
   return found ? next : null;
 }
 
@@ -318,7 +331,21 @@ const isSecretMatched = secret => secret.combo.every(c =>
   state.passives.includes(c.name)
 );
 const SECRET_DATA = typeof SECRETS === 'undefined' ? [] : SECRETS;
-const activeSecrets = () => SECRET_DATA.filter(isSecretMatched);
+const isNatureSecret = s => (s.combo || []).some(c => c.type === 'nature');
+const matchedSecrets = () => SECRET_DATA.filter(isSecretMatched);
+const natureSecrets = () => matchedSecrets().filter(isNatureSecret);
+function activeSecrets() {
+  const all = matchedSecrets();
+  const group = all.filter(isNatureSecret);
+  if (group.length < 2) return all;
+  const chosen = group.find(s => s.name === state.secretPick) || group[0];
+  return all.filter(s => !isNatureSecret(s) || s === chosen);
+}
+function normalizeSecretPick() {
+  const group = natureSecrets();
+  if (!group.length) { state.secretPick = null; return; }
+  if (!group.some(s => s.name === state.secretPick)) state.secretPick = group[0].name;
+}
 
 const textOf = item => item.desc || (item.lines || []).map(l => l.text).join(' ');
 const allItems = () => [...SIZES, ...NATURES, ...PASSIVES, ...SPELLS, ...MISC];
@@ -354,6 +381,15 @@ function buildStrikeBlock(s, cls) {
     box.append(row);
   });
   return box;
+}
+function appendSecretEffect(box, s, cls) {
+  const parts = Array.isArray(s.effect) ? s.effect : [s.effect];
+  parts.forEach(text => {
+    const p = document.createElement('p');
+    if (cls) p.className = cls;
+    p.textContent = text;
+    box.append(p);
+  });
 }
 function struckLines(name) {
   const set = new Set();
@@ -751,9 +787,34 @@ function renderChecklist() {
   }
 }
 
+function buildSecretChoice(group) {
+  const wrap = document.createElement('div');
+  wrap.className = 'secret-choice';
+  const title = document.createElement('div');
+  title.className = 'secret-choice-title';
+  title.textContent = 'Секретки естества';
+  const note = document.createElement('p');
+  note.className = 'secret-choice-note';
+  note.textContent = 'Комбинации пересекаются — выберите одну.';
+  const row = document.createElement('div');
+  row.className = 'secret-choice-row';
+  group.forEach(s => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'secret-pick' + (s.name === state.secretPick ? ' on' : '');
+    b.textContent = s.name + ' ' + '★'.repeat(s.stars);
+    b.addEventListener('click', () => { state.secretPick = s.name; update(); });
+    row.append(b);
+  });
+  wrap.append(title, note, row);
+  return wrap;
+}
+
 function renderSecrets() {
   const box = $('#secrets');
   box.textContent = '';
+  const group = natureSecrets();
+  if (group.length > 1) box.append(buildSecretChoice(group));
   const list = activeSecrets();
   const count = $('#secretCount');
   count.textContent = list.length;
@@ -780,9 +841,8 @@ function renderSecrets() {
     const combo = document.createElement('p');
     combo.className = 'secret-combo';
     combo.textContent = s.combo.map(c => c.name).join(' + ');
-    const eff = document.createElement('p');
-    eff.textContent = s.effect;
-    body.append(combo, eff);
+    body.append(combo);
+    appendSecretEffect(body, s);
     if (s.strikes?.length) {
       body.append(buildStrikeBlock(s, 'secret-cut'));
     }
@@ -823,10 +883,8 @@ function showSecretModal(list) {
     const combo = document.createElement('p');
     combo.className = 'modal-combo';
     combo.textContent = s.combo.map(c => c.name).join(' + ');
-    const eff = document.createElement('p');
-    eff.className = 'modal-effect';
-    eff.textContent = s.effect;
-    body.append(h, combo, eff);
+    body.append(h, combo);
+    appendSecretEffect(body, s, 'modal-effect');
     if (s.strikes?.length) {
       body.append(buildStrikeBlock(s, 'modal-cut'));
     }
@@ -841,6 +899,7 @@ function closeSecretModal() {
 }
 
 function update() {
+  normalizeSecretPick();
   const blocked = blockedActives();
   if (state.actives.some(a => blocked.has(a))) {
     state.actives = state.actives.filter(a => !blocked.has(a));
